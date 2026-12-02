@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 USER_AGENT = "Mozilla/5.0 (compatible; SmartWebScraper/0.1; +https://github.com/rahulrvu-24/smart-web-scraper)"
 MAX_REDIRECTS = 5
 HTML_TYPES = ("text/html", "application/xhtml+xml")
+JSON_TYPES = ("application/json", "text/javascript", "application/javascript")
 
 
 class FetchError(Exception):
@@ -39,9 +40,18 @@ class FetchedPage:
     method: str  # "http" or "browser"
 
 
-async def fetch_http(url: str, settings: Settings, transport: httpx.AsyncBaseTransport | None = None) -> FetchedPage:
-    """GET the URL, following redirects by hand so every hop is SSRF-checked."""
-    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}
+async def fetch_http(
+    url: str,
+    settings: Settings,
+    transport: httpx.AsyncBaseTransport | None = None,
+    want_json: bool = False,
+) -> FetchedPage:
+    """GET the URL, following redirects by hand so every hop is SSRF-checked.
+
+    With want_json the body must be JSON (used for shop search APIs); otherwise HTML."""
+    accept = "application/json" if want_json else "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"
+    allowed_types = JSON_TYPES if want_json else HTML_TYPES
+    headers = {"User-Agent": USER_AGENT, "Accept": accept}
     async with httpx.AsyncClient(
         timeout=settings.fetch_timeout_seconds, follow_redirects=False, headers=headers, transport=transport
     ) as client:
@@ -58,8 +68,9 @@ async def fetch_http(url: str, settings: Settings, transport: httpx.AsyncBaseTra
                     if response.status_code >= 400:
                         raise FetchError(f"Site returned HTTP {response.status_code}")
                     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-                    if content_type and content_type not in HTML_TYPES:
-                        raise FetchError(f"Not an HTML page (content type {content_type})")
+                    if content_type and content_type not in allowed_types:
+                        kind = "JSON" if want_json else "an HTML page"
+                        raise FetchError(f"Not {kind} (content type {content_type})")
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         body.extend(chunk)
@@ -148,7 +159,7 @@ async def _fetch_browser(url: str, settings: Settings, scroll: bool) -> FetchedP
             await browser.close()
 
 
-async def fetch_page(url: str, settings: Settings, render_js: bool = False) -> FetchedPage:
+async def fetch_page(url: str, settings: Settings, render_js: bool = False, allow_browser: bool = True) -> FetchedPage:
     """Plain HTTP first; Chromium if the page looks empty. With render_js, always Chromium and scroll."""
     if render_js:
         if not settings.playwright_enabled:
@@ -163,7 +174,11 @@ async def fetch_page(url: str, settings: Settings, render_js: bool = False) -> F
             raise FetchError(f"Could not render the page in a browser ({type(exc).__name__})", retryable=True)
 
     page = await fetch_http(url, settings)
-    if not settings.playwright_enabled or visible_text_length(page.html) >= settings.min_text_chars_before_render:
+    if (
+        not allow_browser
+        or not settings.playwright_enabled
+        or visible_text_length(page.html) >= settings.min_text_chars_before_render
+    ):
         return page
     log.info("Page %s has little text; rendering with Chromium", urlsplit(url).hostname)
     try:

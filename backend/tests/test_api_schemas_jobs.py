@@ -62,8 +62,18 @@ def test_create_job_with_inline_fields(client, auth, public_dns):
     assert client.post("/jobs", json=body, headers=auth).status_code == 202
 
 
-def test_job_needs_exactly_one_of_schema_or_fields(client, auth, public_dns):
-    assert client.post("/jobs", json={"url": "https://shop.example/"}, headers=auth).status_code == 422
+def test_job_without_fields_extracts_everything(client, auth, public_dns):
+    for body in ({"url": "https://shop.example/"}, {"url": "https://shop.example/", "fields": {}}):
+        response = client.post("/jobs", json=body, headers=auth)
+        assert response.status_code == 202
+        assert response.json()["fields"] == {}
+        assert response.json()["kind"] == "extract"
+
+
+def test_job_rejects_schema_and_fields_together(client, auth, public_dns):
+    schema = client.post("/schemas", json={"name": "s", "fields": {"t": {"type": "string"}}}, headers=auth).json()
+    body = {"url": "https://shop.example/", "schema_id": schema["id"], "fields": {"t": {"type": "string"}}}
+    assert client.post("/jobs", json=body, headers=auth).status_code == 422
 
 
 def test_ssrf_urls_are_rejected_at_submit(client, auth):

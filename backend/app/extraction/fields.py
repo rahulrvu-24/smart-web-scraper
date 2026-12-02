@@ -3,11 +3,48 @@
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    create_model,
+    field_validator,
+)
 
-FieldType = Literal["string", "number", "integer", "boolean", "string_list"]
+from app.scraper.html_clean import LINK_REF
+
+FieldType = Literal["string", "number", "integer", "boolean", "string_list", "item_list"]
 FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
 MAX_FIELDS = 25
+
+# One thing found on a page: a product, an article, a link in a menu... with the page link to it.
+ITEM_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "description": "What the item is called, as shown on the page"},
+        "price": {"type": ["number", "null"], "description": "Price as a plain number, or null"},
+        "url": {
+            "type": ["string", "null"],
+            "description": "The link reference for this item, like L12, copied from [text](L12). Null if it has no link.",
+        },
+        "section": {"type": ["string", "null"], "description": "The page section or heading it appears under"},
+        "details": {"type": ["string", "null"], "description": "Short extra details, e.g. colour, size, rating"},
+    },
+    "required": ["name", "price", "url", "section", "details"],
+    "additionalProperties": False,
+}
+
+
+class Item(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    price: float | None = None
+    url: str | None = None
+    section: str | None = None
+    details: str | None = None
+
 
 _JSON_TYPES: dict[str, dict[str, Any]] = {
     "string": {"type": ["string", "null"]},
@@ -15,6 +52,7 @@ _JSON_TYPES: dict[str, dict[str, Any]] = {
     "integer": {"type": ["integer", "null"]},
     "boolean": {"type": ["boolean", "null"]},
     "string_list": {"type": ["array", "null"], "items": {"type": "string"}},
+    "item_list": {"type": ["array", "null"], "items": ITEM_JSON_SCHEMA},
 }
 _PY_TYPES: dict[str, Any] = {
     "string": str | None,
@@ -22,6 +60,7 @@ _PY_TYPES: dict[str, Any] = {
     "integer": int | None,
     "boolean": bool | None,
     "string_list": list[str] | None,
+    "item_list": list[Item] | None,
 }
 
 
@@ -79,3 +118,53 @@ def validate_output(fields: dict[str, FieldSpec], data: Any) -> tuple[dict[str, 
         errors = [f"{'.'.join(str(p) for p in e['loc']) or 'output'}: {e['msg']}" for e in exc.errors()]
         cleaned = {name: data.get(name) for name in fields}
         return cleaned, errors
+
+
+# "Extract everything": used when the user doesn't choose any fields.
+AUTO_FIELDS: dict[str, FieldSpec] = {
+    "page_title": FieldSpec(type="string", description="The page's main heading or title"),
+    "page_type": FieldSpec(
+        type="string", description="What kind of page this is, e.g. product listing, product page, article, home page"
+    ),
+    "summary": FieldSpec(type="string", description="Two or three sentences describing what the page offers"),
+    "items": FieldSpec(
+        type="item_list",
+        description=(
+            "Every distinct product, article, listing or useful link in the page content, in page order, "
+            "each with its section heading and link reference. Skip navigation, login and cookie links."
+        ),
+    ),
+}
+
+
+def is_auto(fields: dict[str, Any]) -> bool:
+    return not fields
+
+
+def resolve_links(data: Any, links: dict[str, str], structured_data: str = "") -> tuple[Any, int]:
+    """Swap link references (L12) for real URLs. Item URLs that aren't on the page become null.
+
+    Returns the new data and how many made-up links were removed.
+    """
+    page_urls = set(links.values())
+    dropped = 0
+
+    def walk(value: Any, is_url: bool = False) -> Any:
+        nonlocal dropped
+        if isinstance(value, dict):
+            return {k: walk(v, is_url=(k == "url")) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        if isinstance(value, str):
+            ref = value.strip().strip("()[]")
+            if LINK_REF.match(ref):
+                if ref in links:
+                    return links[ref]
+                dropped += 1
+                return None
+            if is_url and value not in page_urls and value not in structured_data:
+                dropped += 1
+                return None
+        return value
+
+    return walk(data), dropped
