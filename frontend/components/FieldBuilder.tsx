@@ -10,6 +10,7 @@ const TYPE_LABEL: Record<FieldType, string> = {
   integer: "whole number",
   boolean: "yes / no",
   string_list: "list of text",
+  item_list: "items + links",
 };
 
 /** Editable list of fields to extract: name, type and an optional hint for the LLM. */

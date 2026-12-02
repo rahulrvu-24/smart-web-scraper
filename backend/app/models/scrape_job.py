@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Text, false, func, text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, false, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -22,6 +22,11 @@ class JobStatus(enum.StrEnum):
     FAILED = "failed"
 
 
+class JobKind(enum.StrEnum):
+    EXTRACT = "extract"  # read one page and return the fields asked for (or everything)
+    COMPARE = "compare"  # search several shops for a product and rank the offers by price
+
+
 class ScrapeJob(Base):
     """One request to scrape one URL. Moves queued -> running -> succeeded/failed."""
 
@@ -35,6 +40,10 @@ class ScrapeJob(Base):
         ForeignKey("extraction_schemas.id", ondelete="SET NULL"), index=True
     )
     url: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(16), default=JobKind.EXTRACT.value, server_default=JobKind.EXTRACT.value)
+    # Price comparisons: what the user searched for, and which shops to ask.
+    query: Mapped[str | None] = mapped_column(Text)
+    sources: Mapped[list[str] | None] = mapped_column(JSONB)
     # The fields as they were when the job was submitted, so editing or deleting
     # the schema later can't change what this job extracts.
     fields: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))

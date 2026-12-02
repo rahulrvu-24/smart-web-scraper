@@ -20,6 +20,8 @@ function NewJobForm({ schemas, onSchemaSaved }: { schemas: Schema[]; onSchemaSav
   const [rows, setRows] = useState<FieldRow[]>(() => [newRow("title", "string", "")]);
   const [saveName, setSaveName] = useState("");
   const [renderJs, setRenderJs] = useState(false);
+  // "Extract everything": no fields needed; every item on the page comes back with its link.
+  const [extractAll, setExtractAll] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -29,6 +31,7 @@ function NewJobForm({ schemas, onSchemaSaved }: { schemas: Schema[]; onSchemaSav
     setUrl(preset.url);
     setSchemaId(CUSTOM);
     setRows(preset.fields.map(([name, type, hint]) => newRow(name, type, hint)));
+    setExtractAll(false);
     setError(null);
   };
 
@@ -62,7 +65,9 @@ function NewJobForm({ schemas, onSchemaSaved }: { schemas: Schema[]; onSchemaSav
     setError(null);
     setNotice(null);
     let body;
-    if (schemaId === CUSTOM) {
+    if (extractAll) {
+      body = { url: url.trim(), render_js: renderJs };
+    } else if (schemaId === CUSTOM) {
       const { fields, error: fieldError } = fieldsFromRows(rows);
       if (fieldError) return setError(fieldError);
       body = { url: url.trim(), fields, render_js: renderJs };
@@ -110,6 +115,29 @@ function NewJobForm({ schemas, onSchemaSaved }: { schemas: Schema[]; onSchemaSav
         </div>
 
         <div>
+          <Label>What to extract</Label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup">
+            {[
+              [true, "Everything on the page", "Every product, article or link, each with its URL. No setup."],
+              [false, "Only the fields I choose", "Name the fields you want back, with optional hints."],
+            ].map(([value, title, sub]) => (
+              <button
+                key={String(value)}
+                type="button"
+                role="radio"
+                aria-checked={extractAll === value}
+                onClick={() => setExtractAll(value as boolean)}
+                className={`text-left border px-3 py-2.5 ${extractAll === value ? "border-ink bg-paper" : "border-line hover:border-ink-muted"}`}
+              >
+                <span className="block text-sm font-semibold">{title as string}</span>
+                <span className="block text-xs text-ink-muted mt-0.5">{sub as string}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!extractAll && (
+        <div>
           <Label htmlFor="schema">Fields</Label>
           <Select id="schema" value={schemaId} onChange={(e) => chooseSchema(e.target.value)}>
             <option value={CUSTOM}>Custom fields (edit below)</option>
@@ -121,7 +149,9 @@ function NewJobForm({ schemas, onSchemaSaved }: { schemas: Schema[]; onSchemaSav
           </Select>
         </div>
 
-        {schemaId === CUSTOM ? (
+        )}
+
+        {extractAll ? null : schemaId === CUSTOM ? (
           <>
             <FieldBuilder rows={rows} onChange={setRows} />
             <div className="flex flex-wrap items-end gap-2 border-t border-line pt-4">
@@ -194,8 +224,14 @@ function RecentJobs({ jobs, total }: { jobs: JobSummary[] | null; total: number 
                 <span className="w-24 shrink-0">
                   <StatusBadge status={job.status} />
                 </span>
-                <span className="flex-1 min-w-0 truncate font-mono text-sm" title={job.url}>
-                  {shortUrl(job.url)}
+                <span className="flex-1 min-w-0 truncate font-mono text-sm" title={job.query ?? job.url}>
+                  {job.kind === "compare" ? (
+                    <>
+                      <span className="text-gold">compare</span> {job.query}
+                    </>
+                  ) : (
+                    shortUrl(job.url)
+                  )}
                 </span>
                 <span className="hidden sm:block text-xs text-ink-muted font-mono w-16 text-right">
                   {duration(job.started_at, job.finished_at) ?? ""}
@@ -304,7 +340,7 @@ function Dashboard() {
     <div className="flex flex-col gap-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
-        <p className="text-ink-muted text-sm mt-1">Give it a URL and the fields you want back.</p>
+        <p className="text-ink-muted text-sm mt-1">Give it a URL. Get everything on the page with links, or only the fields you choose.</p>
       </div>
       {loadError && <Alert>{loadError}</Alert>}
       <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-6 items-start">

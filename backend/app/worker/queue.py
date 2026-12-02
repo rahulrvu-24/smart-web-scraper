@@ -27,6 +27,9 @@ class ClaimedJob:
     fields: dict[str, Any]
     attempts: int
     render_js: bool = False
+    kind: str = "extract"
+    query: str | None = None
+    sources: list[str] | None = None
 
 
 def claim_next_job(db: Session) -> ClaimedJob | None:
@@ -54,6 +57,9 @@ def claim_next_job(db: Session) -> ClaimedJob | None:
         fields=dict(job.fields),
         attempts=job.attempts,
         render_js=job.render_js,
+        kind=job.kind,
+        query=job.query,
+        sources=list(job.sources or []),
     )
 
 

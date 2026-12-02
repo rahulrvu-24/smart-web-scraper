@@ -1,6 +1,14 @@
 # Smart Web Scraper
 
-Turn any webpage into structured JSON. Give it a URL and the fields you want, and it fetches the page (rendering JavaScript when needed), extracts exactly those fields with an LLM, validates them against your schema, and returns clean JSON.
+Turn any webpage into structured JSON. Give it a URL and either the fields you want or nothing at all: it fetches the page (rendering JavaScript when needed), extracts your fields, or every item on the page with its link, using an LLM, validates the result, and returns clean JSON. It can also compare one product's price across Google Shopping (Amazon, Flipkart, Myntra, AJIO, Nykaa…) and brand stores, and tell you where it's cheapest.
+
+## Features
+
+- **Extract chosen fields:** text, numbers, yes/no, lists, and **items + links** (name, price, URL, section, details).
+- **Extract everything:** leave the fields empty and get the page's title, type, summary and every product, article or useful link, grouped by page section, each with its URL, e.g. `{"name": "Red Hoodie", "price": 1499, "url": "https://…/red-hoodie"}`.
+- **Links the model can't make up:** links reach the model as short references (`[Red Hoodie](L12)`); it answers with the reference and the server swaps the real URL back in. A reference or URL that isn't on the page is removed and reported.
+- **Compare prices:** search a product across shops at once and rank matching offers by price.
+- **Render JavaScript** for pages that build their content in the browser, with scrolling for infinite lists.
 
 ## Problem statement
 
@@ -26,6 +34,18 @@ flowchart LR
   W -->|strict JSON schema| L[Groq LLM]
   W -->|result + metrics| P
 ```
+
+## Price comparison
+
+A comparison is a scrape job of kind `compare`, so it goes through the same queue, retries, usage logging and audit trail. The worker asks every chosen shop at the same time; each succeeds or fails on its own:
+
+| Source | How it's read | Notes |
+|---|---|---|
+| Google Shopping (India) | SerpApi `google_shopping`, `gl=in` | One call covers Amazon, Flipkart, Myntra, AJIO, Nykaa and other sellers. Needs `SERPAPI_API_KEY` (free plan: 250 searches a month); results are cached for 6 hours. |
+| Brand stores (Bonkers Corner, Rare Rabbit, Powerlook) | Shopify's `/search/suggest.json` | Exact names, prices and links with no LLM call. Falls back to reading the search page if a store isn't on Shopify. |
+| Marketplace search pages (Amazon, Flipkart, Myntra, AJIO, Nykaa Fashion) | Search page → LLM with an `item_list` field | Plain HTTP only, at most two LLM calls at once. Sites that block bots are reported as `blocked`, never guessed. |
+
+Offers are matched to the search by the share of its meaningful words found in the offer title (brand, colour, product type; plurals and `t-shirt`/`tshirt` normalised). Offers scoring at least 0.6 are sorted by price and the cheapest is the **best offer**; the rest are listed separately. eBay is not included: its Browse API needs eBay's approval for production use and it has no Indian marketplace.
 
 ## Tech stack
 
@@ -64,7 +84,7 @@ Seven tables, created by Alembic migrations in `backend/alembic/versions/`:
 | `users` | email (unique), Argon2 hash, active flag |
 | `api_keys` | hashed API keys per user (prefix shown, hash stored) |
 | `extraction_schemas` | saved field sets per user, versioned, unique name per user |
-| `scrape_jobs` | URL, field snapshot, status enum (`queued`, `running`, `succeeded`, `failed`), attempts, retry time |
+| `scrape_jobs` | kind (`extract` or `compare`), URL or search query and shops, field snapshot (empty = extract everything), status enum (`queued`, `running`, `succeeded`, `failed`), attempts, retry time |
 | `scrape_results` | extracted JSON, validation errors, model, tokens, latency, fetch method; one per job |
 | `llm_usage_logs` | every LLM call, including failed and fallback calls: model, mode, tokens, latency, error |
 | `audit_logs` | sign-ups, logins, failed logins, schema and job changes, blocked URLs, with user, target and IP |
@@ -82,7 +102,9 @@ Interactive docs at `/docs` once the API is running.
 | `GET` | `/auth/me` | current user |
 | `GET` `POST` | `/schemas` | list / create saved schemas |
 | `GET` `PUT` `DELETE` | `/schemas/{id}` | read / edit (bumps version) / delete |
-| `POST` | `/jobs` | queue a job from `schema_id` or inline `fields` (`202`) |
+| `POST` | `/jobs` | queue a job from `schema_id`, inline `fields`, or neither to extract everything (`202`) |
+| `GET` | `/compare/sources` | shops a comparison can search, and whether each is configured |
+| `POST` | `/compare` | queue a price comparison for `query` across `sources` (`202`); read it with `GET /jobs/{id}` |
 | `GET` | `/jobs` | paginated list, optional `?status=` |
 | `GET` `DELETE` | `/jobs/{id}` | job with result / delete |
 | `POST` | `/jobs/{id}/retry` | re-queue a failed job |
@@ -105,7 +127,7 @@ smart-web-scraper/
 │   │   ├── extraction/     field specs → JSON Schema, Groq client, CLI
 │   │   └── worker/         Postgres queue + worker loop
 │   ├── alembic/            migrations
-│   ├── tests/              101 tests (unit + Postgres-backed)
+│   ├── tests/              136 tests (unit + Postgres-backed)
 │   └── Dockerfile
 ├── frontend/
 │   ├── app/                landing, login, register, dashboard, jobs/[id], schemas, activity, status
@@ -155,7 +177,7 @@ Open `http://localhost:3000`, create an account, pick an example on the dashboar
 ## Deployment
 
 1. **Database (Neon):** create a free project and copy its connection string.
-2. **API (Render):** New → Blueprint → this repo. Render reads `render.yaml`; fill in `DATABASE_URL` (Neon), `GROQ_API_KEY`, and `CORS_ORIGINS` (your Vercel URL). Migrations run on every start.
+2. **API (Render):** New → Blueprint → this repo. Render reads `render.yaml`; fill in `DATABASE_URL` (Neon), `GROQ_API_KEY`, and `CORS_ORIGINS` (your Vercel URL). Optionally add `SERPAPI_API_KEY` under Environment to turn on Google Shopping in price comparisons. Migrations run on every start.
 3. **Frontend (Vercel):** import the repo, set **Root Directory** to `frontend`, add `NEXT_PUBLIC_API_URL` = your Render URL, deploy.
 
 The free Render service sleeps after 15 minutes without traffic; the first request after that takes about a minute.
@@ -170,6 +192,8 @@ The free Render service sleeps after 15 minutes without traffic; the first reque
 - [x] Frontend: auth, dashboard, field builder, live job view, schemas, activity, status
 - [x] LLM usage logging and audit trail, with usage and activity views
 - [x] Docker, Render blueprint, CI
+- [x] Extract everything with links, items + links field type, made-up links removed
+- [x] Price comparison across Google Shopping, brand stores and marketplace search pages
 - [ ] Evaluation set measuring extraction accuracy per field
 - [ ] API-key access for scripts (table exists, endpoints to come)
 
