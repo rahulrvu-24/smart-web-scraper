@@ -23,7 +23,7 @@ from app.scraper.url_guard import UnsafeURLError
 
 log = logging.getLogger(__name__)
 
-SOURCE_TIMEOUT_SECONDS = 90
+SOURCE_TIMEOUT_SECONDS = 150  # includes waiting for a turn at the LLM
 MATCH_THRESHOLD = 0.6
 # Words that say little about which product it is.
 STOP_WORDS = {"for", "men", "mens", "man", "women", "womens", "the", "a", "an", "with", "and", "in", "of", "buy", "online", "new"}
@@ -86,7 +86,7 @@ async def _run_source(source: Source, query: str, settings: Settings, llm_slots:
 
 async def compare_prices(query: str, source_keys: list[str], settings: Settings) -> tuple[dict[str, Any], list[SourceResult]]:
     sources = [SOURCES_BY_KEY[k] for k in source_keys if k in SOURCES_BY_KEY]
-    llm_slots = asyncio.Semaphore(2)  # LLM calls share a per-minute token limit: don't fire them all at once
+    llm_slots = asyncio.Semaphore(1)  # LLM calls share a per-minute token limit: one at a time
 
     async def bounded(source: Source) -> SourceResult:
         try:

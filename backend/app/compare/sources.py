@@ -9,6 +9,7 @@ Three kinds of source:
   Big marketplaces often block this (HTTP 403 or a captcha page), which is reported as-is.
 """
 
+import asyncio
 import json
 import re
 import time
@@ -49,6 +50,7 @@ SOURCES: list[Source] = [
 SOURCES_BY_KEY = {s.key: s for s in SOURCES}
 FOREIGN_CURRENCY = re.compile(r"[$€£]|USD|EUR|GBP")
 SHOPIFY_LIMIT = 10
+LLM_BUSY_WAIT_SECONDS = 20
 
 
 @dataclass
@@ -233,12 +235,19 @@ async def page_llm(
     clean = clean_html(page.html, page.url)
     if len(clean.text) < 200:
         raise FetchError("The search page came back almost empty (likely blocked for bots)")
-    small = settings.model_copy(update={"max_page_chars": settings.compare_max_page_chars})
-    try:
-        extraction = await extract(PRODUCTS_FIELD, clean, page.url, small)
-    except LLMError as exc:
-        attempts_out.extend(exc.attempts)
-        raise
+    # Comparisons can call the LLM for several shops in the same minute, so each call is kept small.
+    small = settings.model_copy(
+        update={"max_page_chars": settings.compare_max_page_chars, "llm_request_token_budget": settings.compare_token_budget}
+    )
+    for attempt in (1, 2):
+        try:
+            extraction = await extract(PRODUCTS_FIELD, clean, page.url, small)
+            break
+        except LLMError as exc:
+            attempts_out.extend(exc.attempts)
+            if attempt == 2 or not exc.retryable:
+                raise
+            await asyncio.sleep(LLM_BUSY_WAIT_SECONDS)  # per-minute token limit: wait for it to refill
     attempts_out.extend(extraction.attempts)
     offers = []
     for item in extraction.data.get("products") or []:

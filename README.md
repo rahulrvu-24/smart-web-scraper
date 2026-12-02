@@ -20,7 +20,7 @@ Design and build a production-grade, hosted full-stack AI web scraper that uses 
 2. **Validate:** the API resolves the hostname and refuses private, loopback, link-local and cloud-metadata addresses before anything is fetched.
 3. **Queue:** the job is stored in Postgres with a snapshot of its fields, and the API returns immediately (`202 Accepted`).
 4. **Fetch:** a background worker claims the job, fetches the page over plain HTTP, and only launches headless Chromium if the page is a JavaScript shell. With **Render JavaScript** ticked, it always uses Chromium and scrolls until the page stops growing (up to `MAX_SCROLLS`, default 8), so shops that load products as you scroll return the full list. Every redirect and every browser sub-request is SSRF-checked again.
-5. **Extract:** the cleaned page text and any schema.org JSON-LD go to Groq's `openai/gpt-oss-120b` with a **strict JSON-schema response format**, so the reply has exactly your keys and types. If that model fails, `llama-3.3-70b-versatile` in JSON mode takes over.
+5. **Extract:** the cleaned page text and any schema.org JSON-LD go to Groq's `openai/gpt-oss-120b` with a **strict JSON-schema response format**, so the reply has exactly your keys and types. If that model fails, `openai/gpt-oss-20b` in JSON mode takes over (Groq removed the Llama models from its free tier in August 2026). Each request is sized to stay under the free tier's 8,000 tokens per minute: the answer gets a fixed allowance and the page text fills the rest; if Groq still says the request is too large, it is retried once with half the page.
 6. **Validate and store:** a Pydantic model built from your schema re-checks the output; mismatches are recorded, not hidden. The dashboard polls and shows the result.
 
 ```mermaid
@@ -43,7 +43,7 @@ A comparison is a scrape job of kind `compare`, so it goes through the same queu
 |---|---|---|
 | Google Shopping (India) | SerpApi `google_shopping`, `gl=in` | One call covers Amazon, Flipkart, Myntra, AJIO, Nykaa and other sellers. Needs `SERPAPI_API_KEY` (free plan: 250 searches a month); results are cached for 6 hours. |
 | Brand stores (Bonkers Corner, Rare Rabbit, Powerlook) | Shopify's `/search/suggest.json` | Exact names, prices and links with no LLM call. Falls back to reading the search page if a store isn't on Shopify. |
-| Marketplace search pages (Amazon, Flipkart, Myntra, AJIO, Nykaa Fashion) | Search page → LLM with an `item_list` field | Plain HTTP only, at most two LLM calls at once. Sites that block bots are reported as `blocked`, never guessed. |
+| Marketplace search pages (Amazon, Flipkart, Myntra, AJIO, Nykaa Fashion) | Search page → LLM with an `item_list` field | Plain HTTP only, one LLM call at a time, each kept small, with one wait-and-retry if Groq is busy. Sites that block bots are reported as `blocked`, never guessed. |
 
 Offers are matched to the search by the share of its meaningful words found in the offer title (brand, colour, product type; plurals and `t-shirt`/`tshirt` normalised). Offers scoring at least 0.6 are sorted by price and the cheapest is the **best offer**; the rest are listed separately. eBay is not included: its Browse API needs eBay's approval for production use and it has no Indian marketplace.
 
@@ -56,7 +56,7 @@ Offers are matched to the search by the share of its meaningful words found in t
 | Auth | Argon2id password hashing (pwdlib), JWT access tokens (PyJWT) |
 | Job queue | PostgreSQL rows claimed with `FOR UPDATE SKIP LOCKED`, worker runs inside the API process |
 | Scraping | httpx2 for plain HTTP, Playwright headless Chromium as fallback, BeautifulSoup + lxml for cleaning |
-| LLM | Groq: `openai/gpt-oss-120b` (strict structured outputs), fallback `llama-3.3-70b-versatile` |
+| LLM | Groq: `openai/gpt-oss-120b` (strict structured outputs), fallback `openai/gpt-oss-20b` |
 | Database | PostgreSQL 16 (Docker locally, Neon in production) |
 | Hosting | Vercel (frontend), Render free Docker web service (API + worker) |
 | CI | GitHub Actions: migrations + `alembic check`, pytest against Postgres, frontend typecheck, lint, build |

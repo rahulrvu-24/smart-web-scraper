@@ -8,7 +8,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from bs4 import BeautifulSoup
 
 DROP_TAGS = ["script", "style", "noscript", "svg", "iframe", "template", "canvas", "form", "nav", "footer"]
-MAX_JSON_LD_CHARS = 6_000
+MAX_JSON_LD_CHARS = 4_000
 MAX_LINKS = 400
 MAX_URL_CHARS = 1_000
 LINK_REF = re.compile(r"^L\d+$")
