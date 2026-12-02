@@ -3,6 +3,7 @@
 import html
 import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -171,3 +172,56 @@ def resolve_links(data: Any, links: dict[str, str], structured_data: str = "") -
         return value
 
     return walk(data), dropped
+
+
+SLUG_STOP_WORDS = {"men", "mens", "women", "womens", "product", "products", "the", "and", "with", "for", "html", "www"}
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower().replace("'", "")))
+
+
+def _slug_words(url: str) -> set[str]:
+    path = urlsplit(url).path.rstrip("/")
+    slug = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return {w for w in _words(slug.replace("_", "-")) if len(w) > 1 and w not in SLUG_STOP_WORDS}
+
+
+def _slug_match(name: str, url: str) -> float:
+    slug = _slug_words(url)
+    return len(slug & _words(name)) / len(slug) if len(slug) >= 2 else 0.0
+
+
+def realign_item_links(data: Any, links: dict[str, str]) -> tuple[Any, int]:
+    """Fix items paired with the wrong link.
+
+    On product grids the model sometimes pairs each name with the link that follows it
+    (an off-by-one shift). Most product URLs contain the product's name, so when another
+    link on the page matches an item's name clearly better than its current link, use that one.
+    Returns the data and how many links were re-paired.
+    """
+    candidates = [u for u in dict.fromkeys(links.values()) if len(_slug_words(u)) >= 2]
+    fixed = 0
+    if not candidates:
+        return data, 0
+
+    def fix_items(items: list[Any]) -> None:
+        nonlocal fixed
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                continue
+            current = item.get("url")
+            current_score = _slug_match(item["name"], current) if isinstance(current, str) else 0.0
+            if current_score >= 0.75:
+                continue
+            best = max(candidates, key=lambda u: _slug_match(item["name"], u))
+            best_score = _slug_match(item["name"], best)
+            if best != current and best_score >= 0.6 and best_score >= current_score + 0.25:
+                item["url"] = best
+                fixed += 1
+
+    if isinstance(data, dict):
+        for value in data.values():
+            if isinstance(value, list) and value and all(isinstance(v, dict) and "url" in v for v in value):
+                fix_items(value)
+    return data, fixed
