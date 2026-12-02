@@ -38,7 +38,10 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
         clean = await asyncio.to_thread(clean_html, page.html, page.url)
         if not clean.text and not clean.json_ld:
             raise FetchError("The page had no readable text")
-        extraction = await extract(fields, clean, page.url, settings)
+        llm_settings = (
+            settings.model_copy(update={"max_page_chars": settings.auto_max_page_chars}) if is_auto(job.fields) else settings
+        )
+        extraction = await extract(fields, clean, page.url, llm_settings)
     except ValidationError:
         await _fail(job.id, "The job's field list is invalid", retryable=False, settings=settings)
     except UnsafeURLError as exc:

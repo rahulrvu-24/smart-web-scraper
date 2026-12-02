@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     groq_fallback_model: str = "llama-3.3-70b-versatile"
     llm_timeout_seconds: float = 60.0
     max_page_chars: int = 24_000
+    # "Extract everything" answers are long; a smaller page keeps a request under Groq's per-minute token limit.
+    auto_max_page_chars: int = 16_000
     # Price comparison. Without a SerpApi key, Google Shopping is skipped and only shops
     # we can read directly are searched. Get a free key at https://serpapi.com
     serpapi_api_key: str = ""
