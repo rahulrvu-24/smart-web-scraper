@@ -1,5 +1,6 @@
 """The fields a user asks for, and the JSON Schema / Pydantic model built from them."""
 
+import html
 import re
 from typing import Any, Literal
 
@@ -165,6 +166,8 @@ def resolve_links(data: Any, links: dict[str, str], structured_data: str = "") -
             if is_url and value not in page_urls and value not in structured_data:
                 dropped += 1
                 return None
+            if not is_url and "&" in value:
+                return html.unescape(value)  # sites often encode ' as &#39; in their data
         return value
 
     return walk(data), dropped
