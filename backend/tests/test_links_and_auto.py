@@ -162,3 +162,30 @@ def test_worker_runs_auto_mode_when_no_fields(monkeypatch, session_factory, db, 
         saved = s.get(ScrapeJob, job.id)
         assert saved.status == JobStatus.SUCCEEDED
         assert "2 link(s)" in saved.result.validation_errors[0]
+
+
+def test_shifted_item_links_are_realigned_by_url_name():
+    from app.extraction.fields import realign_item_links
+
+    base = "https://thehouseofrare.com/products/"
+    slugs = ["phantom-mens-sneaker-multi", "phantom-mens-sneaker-grey", "aron-mens-sneaker-black", "oslo-mens-sneaker-brown"]
+    links = {f"L{i}": base + s for i, s in enumerate(slugs)}
+    data = {"items": [  # each name paired with the NEXT product's link, as the model did on a real grid
+        {"name": "Men's Dual Tone Perforated Trainers - Phantom - Multi", "url": base + slugs[0]},
+        {"name": "Men's Dual Tone Perforated Trainers - Phantom - Grey", "url": base + slugs[2]},
+        {"name": "Men's Sleek Varsity Trainers - Aron - Black", "url": base + slugs[3]},
+        {"name": "Men's Contrast Double Stitch Suede Trainers - Oslo - Brown", "url": None},
+        {"name": "Gift card", "url": "https://thehouseofrare.com/pages/gift"},
+    ]}
+    out, fixed = realign_item_links(data, links)
+    assert [i["url"] for i in out["items"]][:4] == [base + s for s in slugs]
+    assert out["items"][4]["url"] == "https://thehouseofrare.com/pages/gift"  # nothing better: left alone
+    assert fixed == 3
+
+
+def test_realign_leaves_links_without_readable_urls_alone():
+    from app.extraction.fields import realign_item_links
+
+    data = {"items": [{"name": "Blue Shirt", "url": "https://s.example/p/123"}]}
+    out, fixed = realign_item_links(data, {"L1": "https://s.example/p/123", "L2": "https://s.example/p/456"})
+    assert out["items"][0]["url"] == "https://s.example/p/123" and fixed == 0

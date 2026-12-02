@@ -11,6 +11,7 @@ import httpx2 as httpx
 from app.core.config import Settings
 from app.extraction.fields import (
     FieldSpec,
+    realign_item_links,
     resolve_links,
     to_json_schema,
     validate_output,
@@ -63,6 +64,7 @@ class Extraction:
     latency_ms: int = 0
     attempts: list[LLMAttempt] = field(default_factory=list)
     links_removed: int = 0  # link references the model made up, dropped before saving
+    links_fixed: int = 0  # items re-paired with the page link whose URL matches their name
 
 
 CHARS_PER_TOKEN = 3.0  # conservative: page text with links and numbers tokenises densely
@@ -219,8 +221,10 @@ async def extract(
             attempts.append(attempt)
             data, errors = validate_output(fields, raw)
             data, links_removed = resolve_links(data, page.links, full_json_ld)
+            data, links_fixed = realign_item_links(data, page.links)
             return Extraction(
                 links_removed=links_removed,
+                links_fixed=links_fixed,
                 data=data,
                 is_valid=not errors,
                 errors=errors,

@@ -71,6 +71,8 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
                 f"{len(feed_items)} products read from the store's own product feed (Shopify), "
                 "so names, prices and links are exact"
             )
+        if extraction.links_fixed:
+            errors.append(f"{extraction.links_fixed} item link(s) re-matched to the page link whose URL names that item")
         if extraction.links_removed:
             errors.append(f"{extraction.links_removed} link(s) the model gave were not on the page and were removed")
         result = ScrapeResult(
