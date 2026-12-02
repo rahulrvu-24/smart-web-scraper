@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     compare_token_budget: int = 4_000
 
     # Scraping
+    # Chromium on a small server (Render free: shared CPU, 512 MB) needs longer than plain HTTP.
+    browser_timeout_seconds: float = 45.0
     fetch_timeout_seconds: float = 15.0
     max_page_bytes: int = 5_000_000
     playwright_enabled: bool = True

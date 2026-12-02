@@ -7,14 +7,14 @@ import uuid
 
 from pydantic import ValidationError
 
+from app.compare.run import compare_prices
 from app.core.config import Settings
 from app.db.session import SessionLocal
-from app.compare.run import compare_prices
 from app.extraction.fields import AUTO_FIELDS, FieldSet, is_auto
-from app.extraction.llm import LLMError, extract
+from app.extraction.llm import Extraction, LLMError, extract
 from app.models import JobKind, ScrapeResult
 from app.scraper.fetcher import FetchError, fetch_page
-from app.scraper.html_clean import clean_html
+from app.scraper.html_clean import CleanPage, clean_html
 from app.scraper.shopify import collection_items
 from app.scraper.url_guard import UnsafeURLError
 from app.worker import queue
@@ -35,23 +35,36 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
     try:
         # No fields chosen means "extract everything", with a link for each item.
         fields = AUTO_FIELDS if is_auto(job.fields) else FieldSet(fields=job.fields).fields
-        page = await fetch_page(job.url, settings, render_js=job.render_js)
-        clean = await asyncio.to_thread(clean_html, page.html, page.url)
-        if not clean.text and not clean.json_ld:
-            raise FetchError("The page had no readable text")
-        llm_settings = (
-            settings.model_copy(update={"max_page_chars": settings.auto_max_page_chars}) if is_auto(job.fields) else settings
-        )
-        feed_items = None
-        if is_auto(job.fields):
-            # Shopify collection: take the items from the store's own product feed (exact names,
-            # prices and links), and only ask the LLM to describe the page.
-            feed_items = await collection_items(page.url, settings, section=clean.title.split("|")[0].strip() or None)
-            if feed_items:
-                fields = {k: v for k, v in AUTO_FIELDS.items() if k != "items"}
-        extraction = await extract(fields, clean, page.url, llm_settings)
+        # Shopify collection + "extract everything": the store's own product feed gives exact
+        # names, prices and links, so read it first and only ask the LLM to describe the page.
+        feed_items = await collection_items(job.url, settings) if is_auto(job.fields) else None
         if feed_items:
-            extraction.data["items"] = feed_items
+            fields = {k: v for k, v in AUTO_FIELDS.items() if k != "items"}
+        try:
+            # With the feed in hand, the page is only needed for its description: plain HTTP is enough.
+            page = await fetch_page(
+                job.url, settings, render_js=job.render_js and not feed_items, allow_browser=not feed_items
+            )
+        except FetchError:
+            if not feed_items:
+                raise
+            page = None
+        if page is None:
+            clean = CleanPage(title="", text="", json_ld="")
+            extraction = feed_only_extraction(job.url, feed_items)
+        else:
+            clean = await asyncio.to_thread(clean_html, page.html, page.url)
+            if not clean.text and not clean.json_ld and not feed_items:
+                raise FetchError("The page had no readable text")
+            llm_settings = (
+                settings.model_copy(update={"max_page_chars": settings.auto_max_page_chars})
+                if is_auto(job.fields)
+                else settings
+            )
+            extraction = await extract(fields, clean, page.url, llm_settings)
+        if feed_items:
+            section = clean.title.split("|")[0].strip() or None
+            extraction.data["items"] = [{**item, "section": item["section"] or section} for item in feed_items]
     except ValidationError:
         await _fail(job.id, "The job's field list is invalid", retryable=False, settings=settings)
     except UnsafeURLError as exc:
@@ -61,7 +74,7 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
         await _fail(job.id, str(exc), retryable=exc.retryable, settings=settings)
     except FetchError as exc:
         await _fail(job.id, str(exc), retryable=exc.retryable, settings=settings)
-    except Exception:  # noqa: BLE001 - one bad job must never kill the worker
+    except Exception:
         log.exception("Job %s crashed", job.id)
         await _fail(job.id, "Internal error while processing the page", retryable=True, settings=settings)
     else:
@@ -80,9 +93,9 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
             is_valid=extraction.is_valid,
             validation_errors=errors or None,
             llm_model=extraction.model,
-            final_url=page.url,
+            final_url=page.url if page else job.url,
             page_title=clean.title[:500] or None,
-            fetch_method=page.method,
+            fetch_method=page.method if page else "feed",
             input_tokens=extraction.input_tokens,
             output_tokens=extraction.output_tokens,
             latency_ms=extraction.latency_ms,
@@ -92,12 +105,24 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
         log.info("Job %s succeeded with %s (valid=%s)", job.id, extraction.model, extraction.is_valid)
 
 
+def feed_only_extraction(url: str, items: list[dict]) -> Extraction:
+    """The page itself couldn't be loaded, but the store's feed could: describe it without the LLM."""
+    handle = url.rstrip("/").split("/collections/")[-1].split("?")[0]
+    title = handle.replace("-", " ").replace("_", " ").strip().title() or "Collection"
+    data = {
+        "page_title": title,
+        "page_type": "product listing",
+        "summary": f"{len(items)} products from the store's '{title}' collection, read from its product feed.",
+    }
+    return Extraction(data=data, is_valid=True, errors=[], model=None)
+
+
 async def process_compare(job: queue.ClaimedJob, settings: Settings) -> None:
     query = job.query or ""
     log.info("Job %s: price comparison for %r across %s", job.id, query, job.sources)
     try:
         data, results = await compare_prices(query, job.sources or [], settings)
-    except Exception:  # noqa: BLE001 - one bad job must never kill the worker
+    except Exception:
         log.exception("Comparison %s crashed", job.id)
         await _fail(job.id, "Internal error while comparing prices", retryable=True, settings=settings)
         return
@@ -127,7 +152,7 @@ async def process_compare(job: queue.ClaimedJob, settings: Settings) -> None:
 async def _record_usage(job: queue.ClaimedJob, attempts: list) -> None:
     try:
         await asyncio.to_thread(_in_session, queue.record_llm_usage, job.user_id, job.id, attempts)
-    except Exception:  # noqa: BLE001 - losing a usage row must never fail the job
+    except Exception:
         log.exception("Could not record LLM usage for job %s", job.id)
 
 
@@ -149,7 +174,7 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
         loops += 1
         try:
             job = await asyncio.to_thread(_in_session, queue.claim_next_job)
-        except Exception:  # noqa: BLE001 - database blip: wait and try again
+        except Exception:
             log.exception("Could not claim a job")
             job = None
         if job is None:

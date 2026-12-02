@@ -138,7 +138,7 @@ async def _fetch_browser(url: str, settings: Settings, scroll: bool) -> FetchedP
         try:
             page = await browser.new_page(user_agent=USER_AGENT)
             await page.route("**/*", guard)
-            response = await page.goto(url, wait_until="domcontentloaded", timeout=settings.fetch_timeout_seconds * 1000)
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=settings.browser_timeout_seconds * 1000)
             status = response.status if response else 200
             if status >= 400:
                 raise FetchError(
