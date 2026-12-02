@@ -7,6 +7,7 @@ Turn any webpage into structured JSON. Give it a URL and either the fields you w
 - **Extract chosen fields:** text, numbers, yes/no, lists, and **items + links** (name, price, URL, section, details).
 - **Extract everything:** leave the fields empty and get the page's title, type, summary and every product, article or useful link, grouped by page section, each with its URL, e.g. `{"name": "Red Hoodie", "price": 1499, "url": "https://…/red-hoodie"}`.
 - **Links the model can't make up:** links reach the model as short references (`[Red Hoodie](L12)`); it answers with the reference and the server swaps the real URL back in. A reference or URL that isn't on the page is removed and reported.
+- **Exact data from Shopify stores:** when "extract everything" runs on a Shopify collection page (`/collections/...`), the items come from the store's own `products.json` feed (exact names, lowest variant price, product links, sizes in stock) and the LLM only describes the page.
 - **Compare prices:** search a product across shops at once and rank matching offers by price.
 - **Render JavaScript** for pages that build their content in the browser, with scrolling for infinite lists.
 

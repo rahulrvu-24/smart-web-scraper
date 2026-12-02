@@ -15,6 +15,7 @@ from app.extraction.llm import LLMError, extract
 from app.models import JobKind, ScrapeResult
 from app.scraper.fetcher import FetchError, fetch_page
 from app.scraper.html_clean import clean_html
+from app.scraper.shopify import collection_items
 from app.scraper.url_guard import UnsafeURLError
 from app.worker import queue
 
@@ -41,7 +42,16 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
         llm_settings = (
             settings.model_copy(update={"max_page_chars": settings.auto_max_page_chars}) if is_auto(job.fields) else settings
         )
+        feed_items = None
+        if is_auto(job.fields):
+            # Shopify collection: take the items from the store's own product feed (exact names,
+            # prices and links), and only ask the LLM to describe the page.
+            feed_items = await collection_items(page.url, settings, section=clean.title.split("|")[0].strip() or None)
+            if feed_items:
+                fields = {k: v for k, v in AUTO_FIELDS.items() if k != "items"}
         extraction = await extract(fields, clean, page.url, llm_settings)
+        if feed_items:
+            extraction.data["items"] = feed_items
     except ValidationError:
         await _fail(job.id, "The job's field list is invalid", retryable=False, settings=settings)
     except UnsafeURLError as exc:
@@ -56,6 +66,11 @@ async def process_job(job: queue.ClaimedJob, settings: Settings) -> None:
         await _fail(job.id, "Internal error while processing the page", retryable=True, settings=settings)
     else:
         errors = list(extraction.errors)
+        if feed_items:
+            errors.append(
+                f"{len(feed_items)} products read from the store's own product feed (Shopify), "
+                "so names, prices and links are exact"
+            )
         if extraction.links_removed:
             errors.append(f"{extraction.links_removed} link(s) the model gave were not on the page and were removed")
         result = ScrapeResult(

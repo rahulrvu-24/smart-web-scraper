@@ -3,13 +3,18 @@
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx2 as httpx
 
 from app.core.config import Settings
-from app.extraction.fields import FieldSpec, resolve_links, to_json_schema, validate_output
+from app.extraction.fields import (
+    FieldSpec,
+    resolve_links,
+    to_json_schema,
+    validate_output,
+)
 from app.scraper.html_clean import CleanPage
 
 log = logging.getLogger(__name__)
@@ -62,6 +67,7 @@ class Extraction:
 
 CHARS_PER_TOKEN = 3.0  # conservative: page text with links and numbers tokenises densely
 MIN_PAGE_CHARS = 1_500
+ITEM_LIST_JSON_LD_CHARS = 1_500
 
 
 def answer_tokens(fields: dict[str, FieldSpec]) -> int:
@@ -71,7 +77,7 @@ def answer_tokens(fields: dict[str, FieldSpec]) -> int:
 
 def page_char_budget(fields: dict[str, FieldSpec], page: CleanPage, settings: Settings) -> int:
     """How much page text fits in one request without going over the per-minute token limit."""
-    overhead_chars = len(SYSTEM_PROMPT) + len(json.dumps(to_json_schema(fields))) * 2 + len(page.json_ld) + 400
+    overhead_chars = len(SYSTEM_PROMPT) + int(len(json.dumps(to_json_schema(fields))) * 1.5) + len(page.json_ld) + 400
     available = settings.llm_request_token_budget - answer_tokens(fields) - overhead_chars / CHARS_PER_TOKEN
     return max(MIN_PAGE_CHARS, min(settings.max_page_chars, int(available * CHARS_PER_TOKEN)))
 
@@ -170,6 +176,10 @@ async def extract(
     """Strict JSON-schema output from the primary model; JSON mode on the fallback model if that fails."""
     if not settings.groq_api_key:
         raise LLMError("GROQ_API_KEY is not set on the server")
+    full_json_ld = page.json_ld
+    if any(spec.type == "item_list" for spec in fields.values()) and len(page.json_ld) > ITEM_LIST_JSON_LD_CHARS:
+        # Item lists need the page text (that's where the links are); keep structured data short.
+        page = replace(page, json_ld=page.json_ld[:ITEM_LIST_JSON_LD_CHARS])
     max_chars = page_char_budget(fields, page, settings)
     # Primary: strict JSON schema. Fallback: a different model in plain JSON mode, which still
     # works when the strict schema itself is what failed. Each model has its own token allowance.
@@ -208,7 +218,7 @@ async def extract(
             )
             attempts.append(attempt)
             data, errors = validate_output(fields, raw)
-            data, links_removed = resolve_links(data, page.links, page.json_ld)
+            data, links_removed = resolve_links(data, page.links, full_json_ld)
             return Extraction(
                 links_removed=links_removed,
                 data=data,
