@@ -11,6 +11,7 @@ from app.api.health import root_router
 from app.api.insights import router as insights_router
 from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
+from app.api.compare import router as compare_router
 from app.api.schemas import router as schemas_router
 from app.core.config import get_settings
 from app.worker.runner import run_worker
@@ -55,4 +56,5 @@ app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(schemas_router)
 app.include_router(jobs_router)
+app.include_router(compare_router)
 app.include_router(insights_router)

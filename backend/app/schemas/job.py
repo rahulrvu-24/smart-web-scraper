@@ -17,11 +17,12 @@ class JobCreate(BaseModel):
     @field_validator("fields")
     @classmethod
     def _valid_fields(cls, value: dict[str, FieldSpec] | None) -> dict[str, FieldSpec] | None:
-        return None if value is None else FieldSet(fields=value).fields
+        # No fields at all means "extract everything".
+        return None if not value else FieldSet(fields=value).fields
 
     @model_validator(mode="after")
     def _schema_or_fields(self) -> "JobCreate":
-        if (self.schema_id is None) == (self.fields is None):
+        if self.schema_id is not None and self.fields is not None:
             raise ValueError("Send either schema_id or fields, not both")
         return self
 
@@ -47,6 +48,8 @@ class JobSummary(BaseModel):
 
     id: uuid.UUID
     url: str
+    kind: str
+    query: str | None
     status: JobStatus
     schema_id: uuid.UUID | None
     render_js: bool
@@ -65,3 +68,25 @@ class JobRead(JobSummary):
 class JobPage(BaseModel):
     items: list[JobSummary]
     total: int
+
+
+class CompareCreate(BaseModel):
+    query: str = Field(min_length=2, max_length=200)
+    # Which shops to search (keys from GET /compare/sources). Empty = every available shop.
+    sources: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("query")
+    @classmethod
+    def _clean_query(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 2:
+            raise ValueError("Type at least two characters")
+        return value
+
+
+class CompareSource(BaseModel):
+    key: str
+    name: str
+    kind: str
+    available: bool
+    note: str | None = None
