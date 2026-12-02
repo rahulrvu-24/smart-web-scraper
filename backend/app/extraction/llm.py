@@ -38,10 +38,13 @@ class LLMAttempt:
 
 
 class LLMError(Exception):
-    def __init__(self, message: str, retryable: bool = False, attempts: list[LLMAttempt] | None = None):
+    def __init__(
+        self, message: str, retryable: bool = False, attempts: list[LLMAttempt] | None = None, too_large: bool = False
+    ):
         super().__init__(message)
         self.retryable = retryable
         self.attempts = attempts or []
+        self.too_large = too_large
 
 
 @dataclass
@@ -55,6 +58,22 @@ class Extraction:
     latency_ms: int = 0
     attempts: list[LLMAttempt] = field(default_factory=list)
     links_removed: int = 0  # link references the model made up, dropped before saving
+
+
+CHARS_PER_TOKEN = 3.0  # conservative: page text with links and numbers tokenises densely
+MIN_PAGE_CHARS = 1_500
+
+
+def answer_tokens(fields: dict[str, FieldSpec]) -> int:
+    """Room for the answer: item lists can be long, plain fields are short."""
+    return 2_400 if any(spec.type == "item_list" for spec in fields.values()) else 900
+
+
+def page_char_budget(fields: dict[str, FieldSpec], page: CleanPage, settings: Settings) -> int:
+    """How much page text fits in one request without going over the per-minute token limit."""
+    overhead_chars = len(SYSTEM_PROMPT) + len(json.dumps(to_json_schema(fields))) * 2 + len(page.json_ld) + 400
+    available = settings.llm_request_token_budget - answer_tokens(fields) - overhead_chars / CHARS_PER_TOKEN
+    return max(MIN_PAGE_CHARS, min(settings.max_page_chars, int(available * CHARS_PER_TOKEN)))
 
 
 def build_user_prompt(fields: dict[str, FieldSpec], page: CleanPage, url: str, max_chars: int) -> str:
@@ -80,6 +99,7 @@ def _strict_request(model: str, fields: dict[str, FieldSpec], user_prompt: str) 
     body: dict[str, Any] = {
         "model": model,
         "temperature": 0,
+        "max_completion_tokens": answer_tokens(fields),
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
@@ -99,6 +119,7 @@ def _json_mode_request(model: str, fields: dict[str, FieldSpec], user_prompt: st
     return {
         "model": model,
         "temperature": 0,
+        "max_completion_tokens": answer_tokens(fields),
         "messages": [
             {"role": "system", "content": f"{SYSTEM_PROMPT}\n\nReturn one JSON object that matches this JSON Schema exactly:\n{schema}"},
             {"role": "user", "content": user_prompt},
@@ -127,6 +148,8 @@ async def _call(client: httpx.AsyncClient, settings: Settings, body: dict[str, A
             detail = response.json().get("error", {}).get("message", response.text)
         except ValueError:
             detail = response.text
+        if response.status_code == 413 or "request too large" in str(detail).lower():
+            raise LLMError(f"Request too large for the LLM's token limit: {detail[:200]}", too_large=True)
         raise LLMError(f"LLM API rejected the request: {detail[:300]}")
     payload = response.json()
     content = payload["choices"][0]["message"].get("content") or ""
@@ -147,18 +170,26 @@ async def extract(
     """Strict JSON-schema output from the primary model; JSON mode on the fallback model if that fails."""
     if not settings.groq_api_key:
         raise LLMError("GROQ_API_KEY is not set on the server")
-    user_prompt = build_user_prompt(fields, page, url, settings.max_page_chars)
-    plans = [
-        (settings.groq_model, "json_schema", _strict_request(settings.groq_model, fields, user_prompt)),
-        (settings.groq_fallback_model, "json_object", _json_mode_request(settings.groq_fallback_model, fields, user_prompt)),
-    ]
+    max_chars = page_char_budget(fields, page, settings)
+    # Primary: strict JSON schema. Fallback: a different model in plain JSON mode, which still
+    # works when the strict schema itself is what failed. Each model has its own token allowance.
+    plans = [(settings.groq_model, "json_schema"), (settings.groq_fallback_model, "json_object")]
     attempts: list[LLMAttempt] = []
     last_error: LLMError | None = None
     async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds, transport=transport) as client:
-        for model, mode, body in plans:
+        for model, mode in plans:
             started = time.perf_counter()
             try:
-                raw, usage = await _call(client, settings, body)
+                for shrink in (1, 2):  # if the request is still too large, try once more with half the page
+                    user_prompt = build_user_prompt(fields, page, url, max(MIN_PAGE_CHARS, max_chars // shrink))
+                    builder = _strict_request if mode == "json_schema" else _json_mode_request
+                    try:
+                        raw, usage = await _call(client, settings, builder(model, fields, user_prompt))
+                        break
+                    except LLMError as exc:
+                        if not exc.too_large or shrink == 2:
+                            raise
+                        log.info("%s: request too large, retrying with half the page", model)
             except LLMError as exc:
                 elapsed = int((time.perf_counter() - started) * 1000)
                 attempts.append(LLMAttempt(model=model, mode=mode, succeeded=False, latency_ms=elapsed, error=str(exc)[:500]))

@@ -24,8 +24,11 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_model: str = "openai/gpt-oss-120b"
-    groq_fallback_model: str = "llama-3.3-70b-versatile"
+    groq_fallback_model: str = "openai/gpt-oss-20b"  # Llama models left Groq's free tier in Aug 2026
     llm_timeout_seconds: float = 60.0
+    # Groq's free tier allows 8,000 tokens per minute per model, counting the prompt and the answer.
+    # Each request is sized to stay under this; raise it on a paid tier.
+    llm_request_token_budget: int = 7_000
     max_page_chars: int = 24_000
     # "Extract everything" answers are long; a smaller page keeps a request under Groq's per-minute token limit.
     auto_max_page_chars: int = 16_000
@@ -35,6 +38,7 @@ class Settings(BaseSettings):
     serpapi_base_url: str = "https://serpapi.com"
     compare_cache_seconds: int = 6 * 3600
     compare_max_page_chars: int = 12_000
+    compare_token_budget: int = 4_000
 
     # Scraping
     fetch_timeout_seconds: float = 15.0
