@@ -74,12 +74,11 @@ def test_worker_uses_the_feed_for_items(monkeypatch, session_factory, db):
     db.commit()
     html = "<html><head><title>RR Sale | Rare Rabbit</title></head><body><h1>Sale</h1></body></html>"
 
-    async def fetch(url, settings, render_js=False):
+    async def fetch(url, settings, render_js=False, allow_browser=True):
         return FetchedPage(url=url, status_code=200, html=html, method="http")
 
     async def feed(url, settings, section=None):
-        assert section == "RR Sale"
-        return [{"name": "Shirt", "price": 2799.0, "url": "https://thehouseofrare.com/products/s", "section": section, "details": None}]
+        return [{"name": "Shirt", "price": 2799.0, "url": "https://thehouseofrare.com/products/s", "section": None, "details": None}]
 
     seen = {}
 
@@ -99,4 +98,43 @@ def test_worker_uses_the_feed_for_items(monkeypatch, session_factory, db):
         saved = s.get(ScrapeJob, job.id)
         assert saved.status == JobStatus.SUCCEEDED
         assert saved.result.data["items"][0]["url"] == "https://thehouseofrare.com/products/s"
+        assert saved.result.data["items"][0]["section"] == "RR Sale"
         assert "product feed" in saved.result.validation_errors[0]
+
+
+def test_feed_still_answers_when_the_page_itself_will_not_load(monkeypatch, session_factory, db):
+    from app.models import JobStatus, ScrapeJob, User
+    from app.worker import queue, runner
+
+    monkeypatch.setattr(runner, "SessionLocal", session_factory)
+    user = User(email="feed2@example.com", hashed_password="x")
+    db.add(user)
+    db.commit()
+    job = ScrapeJob(user_id=user.id, url="https://thehouseofrare.com/collections/rare-rr-men-shoes", fields={}, render_js=True)
+    db.add(job)
+    db.commit()
+    calls = {}
+
+    async def slow_page(url, settings, render_js=False, allow_browser=True):
+        calls["render_js"], calls["allow_browser"] = render_js, allow_browser
+        raise FetchError("Could not render the page in a browser (TimeoutError)", retryable=True)
+
+    async def feed(url, settings, section=None):
+        return [{"name": "Phantom Trainers", "price": 2749.0, "url": "https://thehouseofrare.com/products/phantom",
+                 "section": None, "details": None}]
+
+    async def no_llm(*args, **kwargs):
+        raise AssertionError("the LLM should not be called when the page could not be loaded")
+
+    monkeypatch.setattr(runner, "fetch_page", slow_page)
+    monkeypatch.setattr(runner, "collection_items", feed)
+    monkeypatch.setattr(runner, "extract", no_llm)
+    with session_factory() as s:
+        claimed = queue.claim_next_job(s)
+    asyncio.run(runner.process_job(claimed, SETTINGS))
+    assert calls == {"render_js": False, "allow_browser": False}  # the feed made the browser unnecessary
+    with session_factory() as s:
+        saved = s.get(ScrapeJob, job.id)
+        assert saved.status == JobStatus.SUCCEEDED and saved.result.fetch_method == "feed"
+        assert saved.result.data["page_title"] == "Rare Rr Men Shoes"
+        assert saved.result.data["items"][0]["name"] == "Phantom Trainers"

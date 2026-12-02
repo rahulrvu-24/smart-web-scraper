@@ -58,7 +58,7 @@ class Extraction:
     data: dict[str, Any]
     is_valid: bool
     errors: list[str]
-    model: str
+    model: str | None  # None when no LLM was needed
     input_tokens: int = 0
     output_tokens: int = 0
     latency_ms: int = 0

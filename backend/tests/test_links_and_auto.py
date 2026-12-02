@@ -143,7 +143,7 @@ def test_worker_runs_auto_mode_when_no_fields(monkeypatch, session_factory, db, 
     db.add(job)
     db.commit()
 
-    async def fetch(url, settings, render_js=False):
+    async def fetch(url, settings, render_js=False, allow_browser=True):
         return FetchedPage(url=url, status_code=200, html=SHOP, method="http")
 
     seen = {}
