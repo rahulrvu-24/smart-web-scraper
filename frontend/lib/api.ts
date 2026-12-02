@@ -109,7 +109,7 @@ export type User = {
   created_at: string;
 };
 
-export const FIELD_TYPES = ["string", "number", "integer", "boolean", "string_list"] as const;
+export const FIELD_TYPES = ["string", "number", "integer", "boolean", "string_list", "item_list"] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 export type FieldSpec = { type: FieldType; description: string };
 export type Fields = Record<string, FieldSpec>;
@@ -126,9 +126,13 @@ export type Schema = {
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 
+export type JobKind = "extract" | "compare";
+
 export type JobSummary = {
   id: string;
   url: string;
+  kind: JobKind;
+  query: string | null;
   status: JobStatus;
   schema_id: string | null;
   render_js: boolean;
@@ -182,7 +186,44 @@ export type ActivityItem = {
   created_at: string;
 };
 
-export type NewJob = ({ url: string; schema_id: string } | { url: string; fields: Fields }) & { render_js?: boolean };
+// No schema_id and no fields = "extract everything" (every item on the page, with its link).
+export type NewJob = { url: string; schema_id?: string; fields?: Fields; render_js?: boolean };
+
+/** One thing found on a page, as returned by item_list fields and "extract everything". */
+export type Item = {
+  name: string;
+  price: number | null;
+  url: string | null;
+  section: string | null;
+  details: string | null;
+};
+
+export type CompareSource = { key: string; name: string; kind: string; available: boolean; note: string | null };
+export type Offer = {
+  source: string;
+  store: string;
+  title: string;
+  price: number;
+  url: string | null;
+  image: string | null;
+  match: number;
+};
+export type SourceSummary = {
+  key: string;
+  name: string;
+  status: "ok" | "empty" | "blocked" | "failed" | "skipped";
+  offers: number;
+  message: string | null;
+  method: string | null;
+};
+export type ComparisonData = {
+  query: string;
+  best_offer: Offer | null;
+  offers: Offer[];
+  other_offers: Offer[];
+  stores_compared: number;
+  sources: SourceSummary[];
+};
 
 // ---------- endpoints ----------
 
@@ -218,6 +259,9 @@ export const api = {
   getJob: (id: string) => request<Job>(`/jobs/${id}`),
   retryJob: (id: string) => request<Job>(`/jobs/${id}/retry`, { method: "POST" }),
   deleteJob: (id: string) => request<void>(`/jobs/${id}`, { method: "DELETE" }),
+
+  compareSources: () => request<CompareSource[]>("/compare/sources"),
+  createComparison: (query: string, sources: string[]) => request<Job>("/compare", json("POST", { query, sources })),
 
   usage: () => request<UsageSummary>("/usage"),
   activity: (limit = 50) => request<ActivityItem[]>(`/activity?limit=${limit}`),

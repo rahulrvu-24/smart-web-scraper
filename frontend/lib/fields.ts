@@ -67,6 +67,14 @@ export const PRESETS: Preset[] = [
     ],
   },
   {
+    label: "Products + links",
+    url: "https://books.toscrape.com/",
+    fields: [
+      ["books", "item_list", "Every book on the page with its price and link"],
+      ["categories", "string_list", "Book categories listed in the sidebar"],
+    ],
+  },
+  {
     label: "Quotes",
     url: "https://quotes.toscrape.com/",
     fields: [
